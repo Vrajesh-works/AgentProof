@@ -195,6 +195,21 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_static(args: argparse.Namespace) -> int:
+    from agentproof.db import Database
+    from agentproof.demo import seed
+    from agentproof.staticsite import export_static
+
+    db = Database(args.database) if args.database else Database.from_env()
+    if args.seed_demo and db.count_runs() == 0:
+        asyncio.run(seed(db))
+    counts = export_static(db, Path(args.out))
+    print(
+        f"wrote {counts['runs']} runs, {counts['trials']} trials, {counts['diffs']} diffs to {args.out}/data"
+    )
+    return 0 if counts["runs"] else 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -279,6 +294,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="run the shipped suites with demo agents and store the runs")
     demo.set_defaults(func=cmd_demo)
+
+    exp = sub.add_parser("export-static", help="write the viewer's data as JSON files for static hosting")
+    exp.add_argument("--out", required=True, help="directory; files go under <out>/data")
+    exp.add_argument("--database", help="database URL to read (default: DATABASE_URL)")
+    exp.add_argument(
+        "--seed-demo", action="store_true", help="run the demo suites first if the database is empty"
+    )
+    exp.set_defaults(func=cmd_export_static)
 
     serve = sub.add_parser("serve", help="run the API server")
     serve.add_argument("--host", default="127.0.0.1")

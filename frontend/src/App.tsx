@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { STATIC } from "./lib/api";
 import { href, parseRoute, type Route } from "./lib/route";
 import { DiffView } from "./views/DiffView";
 import { RunsView } from "./views/RunsView";
@@ -21,7 +22,7 @@ export function App() {
     <>
       <header className="topbar">
         <a href={href({ name: "runs" })} className="brand">
-          <img src="/favicon.svg" alt="" width={22} height={22} />
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={22} height={22} />
           AgentProof
         </a>
         <nav aria-label="Main">
@@ -33,6 +34,12 @@ export function App() {
           </a>
         </nav>
       </header>
+      {STATIC && (
+        <p className="static-note" role="note">
+          Read-only snapshot of real runs, exported as JSON. To run suites and store new results, start the live
+          stack with <code>make up</code>.
+        </p>
+      )}
       <main>
         {route.name === "runs" && <RunsView />}
         {route.name === "run" && <RunView runId={route.runId} />}

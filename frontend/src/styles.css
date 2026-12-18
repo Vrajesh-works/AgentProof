@@ -524,3 +524,12 @@ tr.selected > * {
     margin-inline: 0;
   }
 }
+
+.static-note {
+  margin: 0;
+  padding: 0.5rem 1.5rem;
+  font-size: 0.875rem;
+  color: var(--muted, #5b6472);
+  background: color-mix(in srgb, var(--accent, #3b6cf6) 8%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent, #3b6cf6) 25%, transparent);
+}

@@ -1,0 +1,9 @@
+# A deliberately flaky agent for the network lab demo. It replays the reference
+# fix most of the time and sometimes skips a step, corrupts an argument or gives
+# a wrong answer, so pass@k stays at 1.0 while pass^k drops. extra_call is left
+# out for the same reason as in flaky.yaml.
+type: scripted
+version: v3-flaky
+seed: 5
+fault_rate: 0.12
+fault_modes: [skip_step, wrong_args, bad_answer]

@@ -53,6 +53,7 @@ gate: ## score agents/candidate.yaml against agents/baseline.yaml on the shipped
 
 static-demo: ## build the viewer as a static site in frontend/dist (data exported from real runs, no API needed)
 	rm -rf $(FRONTEND)/public/data
+	mkdir -p agentproof-results && rm -f agentproof-results/static-demo.db
 	cd $(BACKEND) && DATABASE_URL=sqlite:///$(CURDIR)/agentproof-results/static-demo.db $(UV) run agentproof export-static --out ../$(FRONTEND)/public --seed-demo
 	cd $(FRONTEND) && VITE_STATIC=1 npm run build
 

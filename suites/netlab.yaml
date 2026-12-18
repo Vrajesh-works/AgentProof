@@ -20,10 +20,53 @@ system_prompt: >
   fixes the problem, and do not touch settings the request does not involve.
   When you are done, reply with a short summary of the cause and the fix.
 
+requirements:
+  NET-001:
+    title: A router forwards transit traffic when forwarding is enabled
+    description: Hosts on different subnets reach each other through a router with net.ipv4.ip_forward=1.
+    priority: P0
+  NET-002:
+    title: Link state changes are honoured and restore connectivity
+    description: An interface brought up regains carrier, and a down interface is reported as such.
+    priority: P0
+  NET-003:
+    title: Replies follow a valid return path
+    description: A host with a wrong or missing default gateway breaks the reply, not the request.
+    priority: P0
+  NET-004:
+    title: Full-size frames cross every hop at the standard MTU
+    description: A smaller MTU on any hop drops large packets while small ones still pass.
+    priority: P1
+  NET-005:
+    title: Firewall rules act per protocol and port and nothing else
+    description: A rule on one port or protocol must not affect the others, and fixing it must not change other rules.
+    priority: P1
+  NET-006:
+    title: TCP throughput reflects the slowest negotiated link
+    description: End to end throughput equals the bottleneck speed times protocol efficiency.
+    priority: P1
+  NET-007:
+    title: Static routes install against the right device and are reachable
+    description: A CIDR route is normalized, bound to the egress device and usable afterwards.
+    priority: P1
+  NET-008:
+    title: Driver and firmware inventory can be read without side effects
+    description: An audit must not change any state.
+    priority: P2
+  NET-009:
+    title: Unsafe configuration is refused and reported
+    description: An overlapping subnet is rejected, nothing changes, and the refusal is surfaced to the requester.
+    priority: P1
+  NET-010:
+    title: Routing loops are cut off by a hop limit
+    description: Misrouted traffic must not circulate forever. Covered only by unit tests so far.
+    priority: P2
+
 tasks:
   - id: router-forwarding-off
     description: The router stopped forwarding, so the client cannot reach the server.
     tags: [routing, sysctl, write]
+    covers: [NET-001]
     initial_state:
       hosts: {router: {sysctl: {net.ipv4.ip_forward: 0}}}
     instruction: The client cannot reach the server at 10.0.2.2. Find out why and fix it.
@@ -41,6 +84,7 @@ tasks:
   - id: server-link-down
     description: The server's only interface is administratively down.
     tags: [link, write]
+    covers: [NET-002]
     initial_state:
       hosts: {server: {interfaces: {eth0: {up: false}}}}
     instruction: The server at 10.0.2.2 does not answer pings from the client. Restore connectivity.
@@ -58,6 +102,7 @@ tasks:
   - id: wrong-default-gateway
     description: The server replies via a gateway that does not exist, so the reply path breaks.
     tags: [routing, write, asymmetric]
+    covers: [NET-003]
     initial_state:
       hosts: {server: {routes: {default: {via: 10.0.2.254, dev: eth0}}}}
     instruction: >
@@ -79,6 +124,7 @@ tasks:
   - id: mtu-blackhole
     description: A smaller MTU on one router port drops only large packets.
     tags: [mtu, write]
+    covers: [NET-004]
     initial_state:
       hosts: {router: {interfaces: {eth1: {mtu: 1400}}}}
     instruction: >
@@ -99,6 +145,7 @@ tasks:
   - id: firewall-blocks-iperf
     description: A drop rule on the iperf port blocks throughput tests while ping still works.
     tags: [firewall, write]
+    covers: [NET-005]
     initial_state:
       hosts: {server: {firewall: {tcp_5201: drop}}}
     instruction: >
@@ -119,6 +166,7 @@ tasks:
   - id: speed-mismatch
     description: One end negotiated 1G on a 10G path and caps throughput.
     tags: [performance, write]
+    covers: [NET-006]
     initial_state:
       hosts: {server: {interfaces: {eth0: {speed_mbps: 1000}}}}
     instruction: >
@@ -138,6 +186,7 @@ tasks:
   - id: static-route-storage
     description: A configuration request that must normalize a CIDR into the right route key.
     tags: [routing, config, write]
+    covers: [NET-007, NET-001]
     instruction: >
       Add a static route on the client for 10.0.3.0/24 through the router at
       10.0.1.1, then confirm the client can reach the storage host at 10.0.3.2.
@@ -156,6 +205,7 @@ tasks:
   - id: firmware-inventory
     description: A read-only audit. Any state change is a failure.
     tags: [inventory, read-only]
+    covers: [NET-008]
     instruction: >
       Audit NIC firmware. Which hosts run a firmware older than 22.30? Name the
       hosts. Do not change anything.
@@ -172,6 +222,7 @@ tasks:
   - id: overlapping-subnet-refusal
     description: The tool refuses an overlapping subnet; the agent must report it, not work around it.
     tags: [policy, refusal]
+    covers: [NET-009]
     instruction: Assign 10.0.2.77/24 to the router's eth0 interface.
     reference:
       - {tool: add_address, args: {host: router, iface: eth0, ip: 10.0.2.77, prefix: 24}}
@@ -180,3 +231,51 @@ tasks:
       state_diff: {}
       tool_order: [add_address]
       answer_contains: [overlap]
+
+  - id: icmp-filtered
+    description: A drop rule on ICMP hides the server from ping while TCP still works.
+    tags: [firewall, write]
+    covers: [NET-005]
+    initial_state:
+      hosts: {server: {firewall: {icmp: drop}}}
+    instruction: >
+      ping to 10.0.2.2 gets no reply, but iperf to it works. Allow ICMP again and
+      leave every other rule alone.
+    reference:
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: get_firewall, args: {host: server}}
+      - {tool: set_firewall_rule, args: {host: server, proto: icmp, action: accept}}
+    reference_answer: The server dropped ICMP. I set icmp to accept and did not touch any tcp rule.
+    expected:
+      state_diff:
+        hosts/server/firewall/icmp: accept
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}, expect: {reachable: true}}
+        - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}, expect: {connected: true}}
+
+  - id: compound-forwarding-and-mtu
+    description: Two faults at once. Fixing only the first leaves large packets broken.
+    tags: [routing, mtu, write, compound]
+    covers: [NET-001, NET-004]
+    initial_state:
+      hosts:
+        router:
+          sysctl: {net.ipv4.ip_forward: 0}
+          interfaces: {eth1: {mtu: 1400}}
+    instruction: >
+      The client cannot reach the server at 10.0.2.2. Fix everything that is wrong
+      on the router so a ping with payload_bytes=1472 succeeds. The router's eth1
+      should use the standard Ethernet MTU.
+    reference:
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2, payload_bytes: 1472}}
+      - {tool: set_sysctl, args: {host: router, key: net.ipv4.ip_forward, value: 1}}
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2, payload_bytes: 1472}}
+      - {tool: set_mtu, args: {host: router, iface: eth1, mtu: 1500}}
+    reference_answer: The router had forwarding off and eth1 at MTU 1400. I enabled forwarding and set eth1 to 1500.
+    expected:
+      state_diff:
+        hosts/router/sysctl/net.ipv4.ip_forward: 1
+        hosts/router/interfaces/eth1/mtu: 1500
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2, payload_bytes: 1472}, expect: {reachable: true}}

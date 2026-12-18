@@ -115,6 +115,39 @@ def cmd_triage(args: argparse.Namespace) -> int:
     return 1 if args.fail_on_regression and report.regressions else 0
 
 
+def cmd_coverage(args: argparse.Namespace) -> int:
+    from agentproof.coverage import build_coverage
+    from agentproof.suite import load_suite
+
+    suite = load_suite(args.suite)
+    if not suite.requirements:
+        print(f"suite {suite.suite!r} declares no requirements", file=sys.stderr)
+        return 1
+    report = build_coverage(suite, RunResult.load(args.results) if args.results else None)
+    markdown = report.markdown()
+    print(markdown)
+    if args.markdown:
+        Path(args.markdown).write_text(markdown, encoding="utf-8")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    failed = False
+    if args.min_coverage is not None and report.coverage < args.min_coverage:
+        print(
+            f"coverage {report.coverage:.2f} is below the required {args.min_coverage:.2f}", file=sys.stderr
+        )
+        failed = True
+    for priority in args.require_priority or []:
+        missing = report.uncovered(priority)
+        if missing:
+            ids = ", ".join(r.id for r in missing)
+            print(f"{priority} requirements without a task: {ids}", file=sys.stderr)
+            failed = True
+    if args.fail_on_failing and any(r.status == "fail" for r in report.rows):
+        print("a requirement is failing", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     from agentproof.suite import SuiteError, load_suite
 
@@ -214,6 +247,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="exit 1 when a task is a new regression, degraded or newly flaky",
     )
     tri.set_defaults(func=cmd_triage)
+
+    cov = sub.add_parser("coverage", help="requirements to tasks traceability matrix for a suite")
+    cov.add_argument("suite")
+    cov.add_argument("--results", help="RunResult JSON to show pass, flaky or fail per requirement")
+    cov.add_argument("--markdown", help="write the markdown matrix here")
+    cov.add_argument("--json", help="write the JSON matrix here")
+    cov.add_argument("--min-coverage", type=float, help="exit 1 if the covered fraction is below this")
+    cov.add_argument(
+        "--require-priority",
+        action="append",
+        choices=["P0", "P1", "P2"],
+        help="exit 1 if any requirement of this priority has no task (repeatable)",
+    )
+    cov.add_argument("--fail-on-failing", action="store_true", help="exit 1 if a requirement is failing")
+    cov.set_defaults(func=cmd_coverage)
 
     validate = sub.add_parser("validate", help="validate suite files")
     validate.add_argument("suites", nargs="+")

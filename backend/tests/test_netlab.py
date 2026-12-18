@@ -147,7 +147,7 @@ def test_reference_solutions_pass_every_netlab_task(suite):
         if t.successes < t.n
     }
     assert not failing
-    assert len(result.tasks) >= 9
+    assert len(result.tasks) >= 11
 
 
 def test_every_task_starts_broken_or_is_an_audit_or_refusal(suite):

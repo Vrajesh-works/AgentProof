@@ -110,11 +110,22 @@ class Expected(_Strict):
         return self.model_dump(exclude_defaults=True) == {}
 
 
+class Requirement(_Strict):
+    """Something the system under test must do, traced to the tasks that verify it."""
+
+    title: str = Field(min_length=1)
+    description: str = ""
+    priority: Literal["P0", "P1", "P2"] = "P1"
+
+
 class Task(_Strict):
     id: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     instruction: str = Field(min_length=1)
     description: str = ""
     tags: list[str] = Field(default_factory=list)
+    covers: list[str] = Field(
+        default_factory=list, description="Requirement ids from the suite's `requirements` this task verifies"
+    )
     tools: list[str] | None = Field(default=None, description="Allowlist; None means every env tool")
     initial_state: dict[str, Any] | None = Field(
         default=None, description="Deep-merged over the environment's default state"
@@ -147,7 +158,20 @@ class Suite(_Strict):
         "request exactly. Do not take actions the user did not ask for. When you are done, "
         "reply with a short confirmation of what you did."
     )
+    requirements: dict[str, Requirement] = Field(
+        default_factory=dict, description="Requirement id (for example NET-001) to its definition"
+    )
     tasks: list[Task] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _known_requirements(self) -> Suite:
+        for task in self.tasks:
+            unknown = [r for r in task.covers if r not in self.requirements]
+            if unknown:
+                raise ValueError(f"task {task.id!r} covers unknown requirement(s) {unknown}")
+            if len(set(task.covers)) != len(task.covers):
+                raise ValueError(f"task {task.id!r} lists a requirement twice")
+        return self
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Suite:

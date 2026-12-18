@@ -102,6 +102,19 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 1 if report.failed else 0
 
 
+def cmd_triage(args: argparse.Namespace) -> int:
+    from agentproof.triage import triage
+
+    report = triage([RunResult.load(path) for path in args.results])
+    markdown = report.markdown()
+    print(markdown)
+    if args.markdown:
+        Path(args.markdown).write_text(markdown, encoding="utf-8")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return 1 if args.fail_on_regression and report.regressions else 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     from agentproof.suite import SuiteError, load_suite
 
@@ -188,6 +201,19 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--markdown", help="write the markdown report here")
     gate.add_argument("--json", help="write the JSON report here")
     gate.set_defaults(func=cmd_gate)
+
+    tri = sub.add_parser(
+        "triage", help="cluster failures and classify tasks; results are oldest first, the last is triaged"
+    )
+    tri.add_argument("results", nargs="+", help="RunResult JSON files, oldest first")
+    tri.add_argument("--markdown", help="write the markdown report here")
+    tri.add_argument("--json", help="write the JSON report here")
+    tri.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit 1 when a task is a new regression, degraded or newly flaky",
+    )
+    tri.set_defaults(func=cmd_triage)
 
     validate = sub.add_parser("validate", help="validate suite files")
     validate.add_argument("suites", nargs="+")

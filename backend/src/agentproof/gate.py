@@ -113,6 +113,10 @@ class GateReport:
             )
         if self.summary_regressions:
             lines += ["", "Suite-level regressions: " + "; ".join(self.summary_regressions)]
+        if any(not t.passed for task in self.head.tasks for t in task.trials):
+            from agentproof.triage import triage
+
+            lines += ["", triage([self.base, self.head]).markdown(max_clusters=5).rstrip("\n")]
         return "\n".join(lines) + "\n"
 
 

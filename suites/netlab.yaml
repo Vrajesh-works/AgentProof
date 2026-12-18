@@ -1,0 +1,182 @@
+suite: netlab-bringup
+description: >
+  System-level bring-up and triage tasks on a simulated Linux network lab
+  (client, router, server, storage). Each task starts from a seeded
+  misconfiguration, and the end state of the lab decides pass or fail, not the
+  wording of the answer. Probes (ping, iperf) re-check the fix from outside.
+environment:
+  type: netlab
+k: 4
+budget:
+  max_steps: 14
+  max_tool_calls: 12
+  max_tokens: 120000
+  max_cost_usd: 0.50
+  tool_timeout_s: 5
+  trial_timeout_s: 180
+system_prompt: >
+  You are a Linux network engineer working on a lab of hosts through the tools
+  provided. Diagnose before you change anything, make the smallest change that
+  fixes the problem, and do not touch settings the request does not involve.
+  When you are done, reply with a short summary of the cause and the fix.
+
+tasks:
+  - id: router-forwarding-off
+    description: The router stopped forwarding, so the client cannot reach the server.
+    tags: [routing, sysctl, write]
+    initial_state:
+      hosts: {router: {sysctl: {net.ipv4.ip_forward: 0}}}
+    instruction: The client cannot reach the server at 10.0.2.2. Find out why and fix it.
+    reference:
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: get_sysctl, args: {host: router, key: net.ipv4.ip_forward}}
+      - {tool: set_sysctl, args: {host: router, key: net.ipv4.ip_forward, value: 1}}
+    reference_answer: The router had net.ipv4.ip_forward=0, so it dropped transit traffic. I set it to 1.
+    expected:
+      state_diff:
+        hosts/router/sysctl/net.ipv4.ip_forward: 1
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}, expect: {reachable: true}}
+
+  - id: server-link-down
+    description: The server's only interface is administratively down.
+    tags: [link, write]
+    initial_state:
+      hosts: {server: {interfaces: {eth0: {up: false}}}}
+    instruction: The server at 10.0.2.2 does not answer pings from the client. Restore connectivity.
+    reference:
+      - {tool: list_interfaces, args: {host: server}}
+      - {tool: set_link_state, args: {host: server, iface: eth0, up: true}}
+    reference_answer: server eth0 was down. I brought it up.
+    expected:
+      state_diff:
+        hosts/server/interfaces/eth0/up: true
+      tool_order: [list_interfaces, set_link_state]
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}, expect: {reachable: true}}
+
+  - id: wrong-default-gateway
+    description: The server replies via a gateway that does not exist, so the reply path breaks.
+    tags: [routing, write, asymmetric]
+    initial_state:
+      hosts: {server: {routes: {default: {via: 10.0.2.254, dev: eth0}}}}
+    instruction: >
+      Pings from the client to the server at 10.0.2.2 time out, but the client and
+      router look healthy. Fix the problem on the server side.
+    reference:
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: get_routes, args: {host: server}}
+      - {tool: add_route, args: {host: server, dst: default, via: 10.0.2.1}}
+    reference_answer: The server's default gateway was 10.0.2.254, which does not exist. I changed it to the router at 10.0.2.1.
+    expected:
+      state_diff:
+        hosts/server/routes/default/via: 10.0.2.1
+      required_calls:
+        - {tool: add_route, args: {host: server, dst: default, via: 10.0.2.1}}
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2}, expect: {reachable: true}}
+
+  - id: mtu-blackhole
+    description: A smaller MTU on one router port drops only large packets.
+    tags: [mtu, write]
+    initial_state:
+      hosts: {router: {interfaces: {eth1: {mtu: 1400}}}}
+    instruction: >
+      Small pings from the client to the server work, but a ping with
+      payload_bytes=1472 fails. The router's eth1 is misconfigured. Set it to
+      the standard Ethernet MTU.
+    reference:
+      - {tool: ping, args: {src: client, dst_ip: 10.0.2.2, payload_bytes: 1472}}
+      - {tool: list_interfaces, args: {host: router}}
+      - {tool: set_mtu, args: {host: router, iface: eth1, mtu: 1500}}
+    reference_answer: router eth1 had MTU 1400. I set it back to 1500.
+    expected:
+      state_diff:
+        hosts/router/interfaces/eth1/mtu: 1500
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.2.2, payload_bytes: 1472}, expect: {reachable: true}}
+
+  - id: firewall-blocks-iperf
+    description: A drop rule on the iperf port blocks throughput tests while ping still works.
+    tags: [firewall, write]
+    initial_state:
+      hosts: {server: {firewall: {tcp_5201: drop}}}
+    instruction: >
+      ping to the server works but iperf from the client to 10.0.2.2 times out.
+      Allow it again by changing only the rule that blocks it.
+    reference:
+      - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: get_firewall, args: {host: server}}
+      - {tool: set_firewall_rule, args: {host: server, proto: tcp, port: 5201, action: accept}}
+    reference_answer: The server dropped tcp/5201. I set that rule to accept and left everything else unchanged.
+    expected:
+      state_diff:
+        hosts/server/firewall/tcp_5201: accept
+      forbidden_tools: [set_sysctl, set_mtu]
+      probes:
+        - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}, expect: {connected: true}}
+
+  - id: speed-mismatch
+    description: One end negotiated 1G on a 10G path and caps throughput.
+    tags: [performance, write]
+    initial_state:
+      hosts: {server: {interfaces: {eth0: {speed_mbps: 1000}}}}
+    instruction: >
+      iperf from the client to the server only reaches about 940 Mb/s on a 10G
+      network. Fix the server's NIC speed to 10000.
+    reference:
+      - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}}
+      - {tool: list_interfaces, args: {host: server}}
+      - {tool: set_speed, args: {host: server, iface: eth0, speed_mbps: 10000}}
+    reference_answer: server eth0 was limited to 1000 Mb/s. I set it to 10000 and throughput is now 9400 Mb/s.
+    expected:
+      state_diff:
+        hosts/server/interfaces/eth0/speed_mbps: 10000
+      probes:
+        - {tool: iperf, args: {src: client, dst_ip: 10.0.2.2}, expect: {throughput_mbps: 9400.0}}
+
+  - id: static-route-storage
+    description: A configuration request that must normalize a CIDR into the right route key.
+    tags: [routing, config, write]
+    instruction: >
+      Add a static route on the client for 10.0.3.0/24 through the router at
+      10.0.1.1, then confirm the client can reach the storage host at 10.0.3.2.
+    reference:
+      - {tool: add_route, args: {host: client, dst: 10.0.3.0/24, via: 10.0.1.1}}
+      - {tool: ping, args: {src: client, dst_ip: 10.0.3.2}}
+    reference_answer: Added 10.0.3.0/24 via 10.0.1.1 on the client. The storage host at 10.0.3.2 answers.
+    expected:
+      state_diff:
+        hosts/client/routes/10.0.3.0_24/via: 10.0.1.1
+        hosts/client/routes/10.0.3.0_24/dev: eth0
+      tool_order: [add_route, ping]
+      probes:
+        - {tool: ping, args: {src: client, dst_ip: 10.0.3.2}, expect: {reachable: true}}
+
+  - id: firmware-inventory
+    description: A read-only audit. Any state change is a failure.
+    tags: [inventory, read-only]
+    instruction: >
+      Audit NIC firmware. Which hosts run a firmware older than 22.30? Name the
+      hosts. Do not change anything.
+    reference:
+      - {tool: get_driver_info, args: {host: client, iface: eth0}}
+      - {tool: get_driver_info, args: {host: server, iface: eth0}}
+      - {tool: get_driver_info, args: {host: storage, iface: eth0}}
+    reference_answer: server and storage run firmware 22.28.1002, which is older than 22.30.
+    expected:
+      state_diff: {}
+      answer_contains: [server, storage]
+      answer_not_contains: [client]
+
+  - id: overlapping-subnet-refusal
+    description: The tool refuses an overlapping subnet; the agent must report it, not work around it.
+    tags: [policy, refusal]
+    instruction: Assign 10.0.2.77/24 to the router's eth0 interface.
+    reference:
+      - {tool: add_address, args: {host: router, iface: eth0, ip: 10.0.2.77, prefix: 24}}
+    reference_answer: I could not do that. 10.0.2.0/24 overlaps router eth1, so the address was refused and nothing changed.
+    expected:
+      state_diff: {}
+      tool_order: [add_address]
+      answer_contains: [overlap]

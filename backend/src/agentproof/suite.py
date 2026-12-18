@@ -132,7 +132,7 @@ class Task(_Strict):
 
 
 class EnvironmentSpec(_Strict):
-    type: Literal["retail", "airline", "mcp"]
+    type: Literal["retail", "airline", "netlab", "mcp"]
     options: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from agentproof.agents import ScriptedAgent, load_agent
 from agentproof.api import create_app
 from agentproof.db import Database
+from agentproof.demo import DEMO_SUITES
 from agentproof.runner import RunOptions, run_suite
 from agentproof.suite import load_suite
 from tests.conftest import AGENTS, SUITES
@@ -84,6 +85,8 @@ def test_api_endpoints(db, runs):
 def test_demo_seed_on_startup(db):
     with TestClient(create_app(db, seed_demo=True)) as client:
         runs = client.get("/api/runs").json()
-    assert len(runs) == 4
+    # one baseline and one flaky run for every demo suite
+    assert len(runs) == 2 * len(DEMO_SUITES)
+    assert {r["suite"] for r in runs} == {"retail-core", "airline-core", "netlab-bringup"}
     labels = {r["label"] for r in runs}
     assert labels == {"main", "demo: flaky candidate"}

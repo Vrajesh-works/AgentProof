@@ -102,6 +102,52 @@ def cmd_gate(args: argparse.Namespace) -> int:
     return 1 if report.failed else 0
 
 
+def cmd_triage(args: argparse.Namespace) -> int:
+    from agentproof.triage import triage
+
+    report = triage([RunResult.load(path) for path in args.results])
+    markdown = report.markdown()
+    print(markdown)
+    if args.markdown:
+        Path(args.markdown).write_text(markdown, encoding="utf-8")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    return 1 if args.fail_on_regression and report.regressions else 0
+
+
+def cmd_coverage(args: argparse.Namespace) -> int:
+    from agentproof.coverage import build_coverage
+    from agentproof.suite import load_suite
+
+    suite = load_suite(args.suite)
+    if not suite.requirements:
+        print(f"suite {suite.suite!r} declares no requirements", file=sys.stderr)
+        return 1
+    report = build_coverage(suite, RunResult.load(args.results) if args.results else None)
+    markdown = report.markdown()
+    print(markdown)
+    if args.markdown:
+        Path(args.markdown).write_text(markdown, encoding="utf-8")
+    if args.json:
+        Path(args.json).write_text(json.dumps(report.to_dict(), indent=2) + "\n", encoding="utf-8")
+    failed = False
+    if args.min_coverage is not None and report.coverage < args.min_coverage:
+        print(
+            f"coverage {report.coverage:.2f} is below the required {args.min_coverage:.2f}", file=sys.stderr
+        )
+        failed = True
+    for priority in args.require_priority or []:
+        missing = report.uncovered(priority)
+        if missing:
+            ids = ", ".join(r.id for r in missing)
+            print(f"{priority} requirements without a task: {ids}", file=sys.stderr)
+            failed = True
+    if args.fail_on_failing and any(r.status == "fail" for r in report.rows):
+        print("a requirement is failing", file=sys.stderr)
+        failed = True
+    return 1 if failed else 0
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
     from agentproof.suite import SuiteError, load_suite
 
@@ -149,6 +195,21 @@ def cmd_demo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_static(args: argparse.Namespace) -> int:
+    from agentproof.db import Database
+    from agentproof.demo import seed
+    from agentproof.staticsite import export_static
+
+    db = Database(args.database) if args.database else Database.from_env()
+    if args.seed_demo and db.count_runs() == 0:
+        asyncio.run(seed(db))
+    counts = export_static(db, Path(args.out))
+    print(
+        f"wrote {counts['runs']} runs, {counts['trials']} trials, {counts['diffs']} diffs to {args.out}/data"
+    )
+    return 0 if counts["runs"] else 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -189,6 +250,34 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--json", help="write the JSON report here")
     gate.set_defaults(func=cmd_gate)
 
+    tri = sub.add_parser(
+        "triage", help="cluster failures and classify tasks; results are oldest first, the last is triaged"
+    )
+    tri.add_argument("results", nargs="+", help="RunResult JSON files, oldest first")
+    tri.add_argument("--markdown", help="write the markdown report here")
+    tri.add_argument("--json", help="write the JSON report here")
+    tri.add_argument(
+        "--fail-on-regression",
+        action="store_true",
+        help="exit 1 when a task is a new regression, degraded or newly flaky",
+    )
+    tri.set_defaults(func=cmd_triage)
+
+    cov = sub.add_parser("coverage", help="requirements to tasks traceability matrix for a suite")
+    cov.add_argument("suite")
+    cov.add_argument("--results", help="RunResult JSON to show pass, flaky or fail per requirement")
+    cov.add_argument("--markdown", help="write the markdown matrix here")
+    cov.add_argument("--json", help="write the JSON matrix here")
+    cov.add_argument("--min-coverage", type=float, help="exit 1 if the covered fraction is below this")
+    cov.add_argument(
+        "--require-priority",
+        action="append",
+        choices=["P0", "P1", "P2"],
+        help="exit 1 if any requirement of this priority has no task (repeatable)",
+    )
+    cov.add_argument("--fail-on-failing", action="store_true", help="exit 1 if a requirement is failing")
+    cov.set_defaults(func=cmd_coverage)
+
     validate = sub.add_parser("validate", help="validate suite files")
     validate.add_argument("suites", nargs="+")
     validate.set_defaults(func=cmd_validate)
@@ -205,6 +294,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     demo = sub.add_parser("demo", help="run the shipped suites with demo agents and store the runs")
     demo.set_defaults(func=cmd_demo)
+
+    exp = sub.add_parser("export-static", help="write the viewer's data as JSON files for static hosting")
+    exp.add_argument("--out", required=True, help="directory; files go under <out>/data")
+    exp.add_argument("--database", help="database URL to read (default: DATABASE_URL)")
+    exp.add_argument(
+        "--seed-demo", action="store_true", help="run the demo suites first if the database is empty"
+    )
+    exp.set_defaults(func=cmd_export_static)
 
     serve = sub.add_parser("serve", help="run the API server")
     serve.add_argument("--host", default="127.0.0.1")

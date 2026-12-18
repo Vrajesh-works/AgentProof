@@ -33,7 +33,11 @@ jobs:
         run: make lint-backend
       - name: Validate shipped suites
         working-directory: backend
-        run: uv run agentproof validate ../suites/retail.yaml ../suites/airline.yaml ../suites/quilrai_mcp.yaml
+        run: uv run agentproof validate ../suites/retail.yaml ../suites/airline.yaml ../suites/netlab.yaml ../suites/quilrai_mcp.yaml
+      - name: Requirements coverage (every P0 and P1 requirement needs a task)
+        run: make coverage
+      - name: Network lab reference solutions
+        run: make netlab
       - name: Unit tests
         run: make test-unit
       - name: Judge agreement against hand labels
